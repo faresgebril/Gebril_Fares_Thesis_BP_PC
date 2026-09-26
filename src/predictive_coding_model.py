@@ -1,69 +1,134 @@
 import torch
 import torch.nn as nn
 
-class PredictiveCodingNet(nn.Module):
-    def __init__(self):
+class PCLayer(nn.Module):
+    def __init__(self,input_size,output_size,activation=None):
         super().__init__()
-        self.input_to_hidden=nn.Linear(28*28,64)
-        self.activation=nn.ReLU()
-        self.hidden_to_output=nn.Linear(64,5)
+        self.linear=nn.Linear(input_size,output_size)
+        self.activation=(activation if activation is not None else nn.Identity())
+        self.lower_state=None
+        self.state=None
+    def predict(self,lower_state):
+        return self.activation(self.linear(lower_state))
+    def prediction_error(self):
+        return self.state-self.predict(self.lower_state)
+    def update_state(self,higher_layer, step_size=0.1):
+        with torch.no_grad():
+            local_error=self.prediction_error()
+            higher_error=higher_layer.prediction_error()
+            correction=higher_error @ higher_layer.linear.weight
+            self.state=self.state+step_size*(correction-local_error)
+            self.state=self.state.clamp(min=0.0)
+            higher_layer.lower_state=self.state
+    def update_weights(self,learning_rate=0.01):
+        with torch.no_grad():
+            prediction=self.linear(self.lower_state)
+            error=self.prediction_error()
+            if isinstance(self.activation,nn.ReLU):
+                activation_derivative=(prediction>0).float()
+                local_signal=error*activation_derivative
+            else:
+                local_signal=error
+            batch_size=self.lower_state.size(0)
+            weight_update=(local_signal.T @ self.lower_state)/batch_size
+            bias_update=local_signal.mean(dim=0)
+            self.linear.weight += learning_rate * weight_update
+            self.linear.bias += learning_rate * bias_update
 
     
-    def forward(self, x, return_hidden=False):
-        x = torch.flatten(x, start_dim=1)
-        h = self.activation(self.input_to_hidden(x))
-        scores = self.hidden_to_output(h)
-        if return_hidden:
-            return h, scores
+
+class PCNetwork(nn.Module):
+
+    def __init__(self):
+        super().__init__()
+        self.hidden_layer = PCLayer(28 * 28,64,nn.ReLU())
+        self.output_layer = PCLayer(64,10)
+        self.layers = [self.hidden_layer,self.output_layer]
+
+    def forward(self,x):
+        x=torch.flatten(x,start_dim=1)
+        hidden=self.hidden_layer.predict(x)
+        scores=self.output_layer.predict(hidden)
         return scores
+    def initialize_states(self,x,target=None):
+        x=torch.flatten(x,start_dim=1)
+        self.hidden_layer.lower_state=x
+        self.hidden_layer.state=self.hidden_layer.predict(x).detach()
+        self.output_layer.lower_state=self.hidden_layer.state
+        if target is not None:
+            self.output_layer.state=torch.nn.functional.one_hot(target,num_classes=10).float()
+        else:
+            self.output_layer.state=self.output_layer.predict(self.hidden_layer.state).detach()
 
-    def prediction_errors(self,images,hidden,labels):
-        x=torch.flatten(images,start_dim=1)
-        predicted_hidden=self.activation(self.input_to_hidden(x))
-        scores=self.hidden_to_output(hidden)
-        targets=torch.nn.functional.one_hot(labels,num_classes=5).float()
-        hidden_error=hidden-predicted_hidden
-        output_error=targets-scores
-        return hidden_error,output_error
+    def infer(self,steps=10,step_size=0.1):
+        for _ in range (steps):
+            self.hidden_layer.update_state(self.output_layer,step_size)
 
-    def energy(self,images,hidden,labels):
-        hidden_error,output_error=self.prediction_errors(images,hidden,labels)
-        hidden_energy=hidden_error.square().sum(dim=1)
-        output_energy=output_error.square().sum(dim=1)
-        return 0.5*(hidden_energy+output_energy).mean()
+    def energy(self):
+        hidden_error=self.hidden_layer.prediction_error()
+        output_error=self.output_layer.prediction_error()
+        hidden_energy = hidden_error.square().sum(dim=1)
+        output_energy = output_error.square().sum(dim=1)
+        return 0.5 * (hidden_energy + output_energy).mean()
+    
+    def learn(self,learning_rate=0.01):
+            for layer in self.layers:
+                layer.update_weights(learning_rate)
+              
 
-    def infer_hidden(self,images,labels,steps=10,step_size=0.1):
-        with torch.no_grad():
-            hidden, _ = self(images, return_hidden=True)
-            for _ in range (steps):
-                hidden_error, output_error= self.prediction_errors(images,hidden,labels)
-                correction= output_error @ self.hidden_to_output.weight
-                hidden=hidden+step_size*(correction-hidden_error)
-                hidden=hidden.clamp(min=0.0)
-        return hidden    
+if __name__ == "__main__":
 
-if __name__=="__main__":
-    model=PredictiveCodingNet()
-    images=torch.randn(4,1,28,28)
-    hidden,scores= model(images,return_hidden=True)
-    print("Hidden: ", hidden.shape)
-    print("Scores: ",scores.shape)
+    pc_model = PCNetwork()
 
-    labels = torch.tensor([0, 1, 2, 3])
+    images = torch.randn(4, 1, 28, 28)
 
-    hidden_error, output_error = model.prediction_errors(
-    images, hidden, labels
+    labels = torch.tensor([
+        0, 1, 2, 3
+    ])
+
+    pc_model.initialize_states(
+        images,
+        labels
     )
 
-    print("Hidden error:", hidden_error.shape)
-    print("Output error:", output_error.shape)
+    initial_energy = pc_model.energy().item()
 
-    initial_energy = model.energy(images, hidden, labels).item()
+    pc_model.infer()
 
-    inferred_hidden = model.infer_hidden(images, labels)
-
-    final_energy = model.energy(images, inferred_hidden, labels).item()
+    final_energy = pc_model.energy().item()
 
     print("Initial energy:", initial_energy)
     print("Final energy:", final_energy)
-    print("Energy decreased:", final_energy < initial_energy)
+    print(
+        "Energy decreased:",
+        final_energy < initial_energy
+    )
+
+    old_weights = (
+        pc_model.hidden_layer.linear.weight.clone()
+    )
+
+    pc_model.learn()
+
+    new_weights = (
+        pc_model.hidden_layer.linear.weight
+    )
+
+    print(
+        "Weights changed:",
+        not torch.equal(old_weights, new_weights)
+    )
+
+    scores = pc_model(images)
+
+    print(
+        "Scores shape:",
+        scores.shape
+    )
+
+    predictions = scores.argmax(dim=1)
+
+    print(
+        "Predictions:",
+        predictions
+    )

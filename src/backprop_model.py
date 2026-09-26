@@ -10,7 +10,7 @@ class BackpropNet(nn.Module):
             nn.Flatten(),
             nn.Linear(28*28,64),
             nn.ReLU(),
-            nn.Linear(64, 5)
+            nn.Linear(64, 10)
         )
     def forward(self,x):
         return self.network(x)

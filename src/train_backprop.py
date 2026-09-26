@@ -4,6 +4,7 @@ from backprop_model import BackpropNet
 from load_data import train_loader, val_loader
 from pathlib import Path
 
+torch.manual_seed(99)
 model= BackpropNet()
 Path("models").mkdir(exist_ok=True)
 loss_fn = nn.CrossEntropyLoss()
@@ -41,5 +42,5 @@ for epoch in range(5):
     print(f"Validation Accuracy: {accuracy:.2f}%")
     val_loss= val_running_loss/len(val_loader.dataset)
     print(f"validation loss:{val_loss:.4f}")
-torch.save(model.state_dict(), "models/backprop_mnist_0_4.pth")
-print("Saved model to models/backprop_mnist_0_4.pth")
+torch.save(model.state_dict(), "models/backprop_mnist_0_4_10out_seed99.pth")
+print("Saved model to models/backprop_mnist_0_4_10out_seed99.pth")
