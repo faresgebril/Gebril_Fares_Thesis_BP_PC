@@ -1,8 +1,8 @@
+# MNIST split: digits 0–4 familiar, 5–9 unseen.
 from torchvision import datasets, transforms
 from torch.utils.data import DataLoader, Subset, random_split
 import torch
-from backprop_model import BackpropNet
-import torch.nn as nn
+
 
 transform= transforms.ToTensor()
 
@@ -13,6 +13,7 @@ dataset=datasets.MNIST(
     transform=transform
 )
 
+# Familiar digits 0–4: 90 % train / 10 % validation (split seed 42)
 familiar_indices=[
     i for i, label in enumerate(dataset.targets)
     if label<5
@@ -39,6 +40,7 @@ val_loader= DataLoader(
     shuffle=False
 )
 
+# Unseen digits 5–9
 unfamiliar_indices = [
     i for i, label in enumerate(dataset.targets)
     if label >= 5
@@ -51,26 +53,3 @@ ood_val_loader = DataLoader(
     batch_size=4,
     shuffle=False
 )
-
-if __name__ == "__main__":
-    images, labels=next(iter(train_loader))
-    print(images.shape)
-    print(labels)
-
-    model=BackpropNet()
-    scores=model(images)
-    predictions=scores.argmax(dim=1)
-    print("Scores Shape: ", scores.shape)
-    print("Predictions: ",predictions)
-    print("Correct labels: ",labels)
-
-    loss_fn=nn.CrossEntropyLoss()
-    loss=loss_fn(scores,labels)
-    print("Loss: ",loss.item())
-
-    images, labels = next(iter(ood_val_loader))
-    
-    print("OOD images:", images.shape)
-    print("OOD labels:", labels)
-    print("All unfamiliar:", bool((labels >= 5).all()))
-

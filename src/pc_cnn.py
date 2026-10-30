@@ -2,6 +2,8 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+
+# Convolutional PC layer. ε = state − f(conv(lower_state)), f = ReLU
 class PCConvLayer(nn.Module):
     def __init__(
             self,
@@ -29,11 +31,16 @@ class PCConvLayer(nn.Module):
     def predict(self,lower_state):
         prediction=self.conv(lower_state)
         return self.activation(prediction)
-    
+
     def prediction_error(self):
         return self.state-self.predict(self.lower_state)
 
+    # Error passed to the layer below: convᵀ(ε ⊙ ReLU′)
     def send_error_down(self,error):
+        if isinstance(self.activation, nn.ReLU):
+            raw_prediction = self.conv(self.lower_state)
+            error = error * (raw_prediction > 0).to(error.dtype)
+
         correction=F.conv_transpose2d(
             error,
             self.conv.weight,
@@ -42,6 +49,7 @@ class PCConvLayer(nn.Module):
             output_padding=1
         )
         return correction
+    # Hidden-state inference step: state += step·(error from above − ε), then clamp ≥ 0
     def update_state(self,higher_layer,step_size=0.1):
         with torch.no_grad():
             local_error=self.prediction_error()
@@ -51,6 +59,7 @@ class PCConvLayer(nn.Module):
             self.state=self.state.clamp(min=0.0)
             higher_layer.lower_state=self.state
 
+    # Local learning: ΔW = η·(ε ⊙ ReLU′) ⋆ lower_state / batch, Δb = η·mean(ε ⊙ ReLU′)
     def update_weights(self,learning_rate=0.01):
         with torch.no_grad():
             raw_prediction=self.conv(self.lower_state)
@@ -72,6 +81,7 @@ class PCConvLayer(nn.Module):
             self.conv.weight+=(learning_rate*weight_update)
             self.conv.bias+=(learning_rate*bias_update)
 
+# Fully connected PC layer (the 10 outputs). ε = state − (W·lower_state + b)
 class PCLinearLayer(nn.Module):
     def __init__(
             self,
@@ -94,13 +104,15 @@ class PCLinearLayer(nn.Module):
     def prediction_error(self):
         return self.state-self.predict(self.lower_state)
 
+    # Error passed down: εW
     def send_error_down(self,error):
         correction=(error@self.linear.weight)
         return correction
 
+    # Local learning: ΔW = η·mean(ε lower_stateᵀ), Δb = η·mean(ε)
     def update_weights(self,learning_rate=0.01):
         with torch.no_grad():
-            prediction=self.linear(self.lower_state)  
+            prediction=self.linear(self.lower_state)
             error=self.prediction_error()
             if isinstance(self.activation,nn.ReLU):
                 activation_derivative = (prediction > 0).float()
@@ -113,6 +125,7 @@ class PCLinearLayer(nn.Module):
             self.linear.weight += (learning_rate * weight_update)
             self.linear.bias += (learning_rate * bias_update)
 
+# 1×28×28 → conv1 8×14×14 → conv2 16×7×7 → output 10 (h1, h2 = conv1, conv2 states)
 class CNNPCNetwork(nn.Module):
     def __init__(self):
         super().__init__()
@@ -145,6 +158,7 @@ class CNNPCNetwork(nn.Module):
         scores=self.output_layer.predict(x)
         return scores
 
+    # Feed-forward start; with a label the output is clamped to one-hot(label)
     def initialize_states(self,x,target=None):
         self.conv1.lower_state=x
         self.conv1.state=(self.conv1.predict(x).detach())
@@ -157,6 +171,7 @@ class CNNPCNetwork(nn.Module):
         else:
             self.output_layer.state=(self.output_layer.predict(flattened).detach())
 
+    # Hidden-state inference with the output fixed
     def infer(self,steps=10,step_size=0.1):
         for _ in range (steps):
             conv2_error=self.conv2.prediction_error()
@@ -168,73 +183,23 @@ class CNNPCNetwork(nn.Module):
             self.output_layer.lower_state = (
             torch.flatten(self.conv2.state,start_dim=1))
             self.conv1.update_state(self.conv2,step_size)
-    
+
+    # E = ½(‖ε1‖² + ‖ε2‖² + ‖ε_out‖²)
+    def energy_per_image(self):
+        conv1_error = self.conv1.prediction_error()
+        conv2_error = self.conv2.prediction_error()
+        output_error = self.output_layer.prediction_error()
+        conv1_energy = conv1_error.square().flatten(start_dim=1).sum(dim=1)
+        conv2_energy = conv2_error.square().flatten(start_dim=1).sum(dim=1)
+        output_energy = output_error.square().sum(dim=1)
+        total_energy = conv1_energy + conv2_energy + output_energy
+        return 0.5 * total_energy
+
     def energy(self):
-        conv1_error = (self.conv1.prediction_error())
-        conv2_error = (self.conv2.prediction_error())
-        output_error = (self.output_layer.prediction_error())
-        conv1_energy = (conv1_error.square().flatten(start_dim=1).sum(dim=1))
-        conv2_energy = (conv2_error.square().flatten(start_dim=1).sum(dim=1))
-        output_energy = (output_error.square().sum(dim=1))
-        total_energy = (conv1_energy+ conv2_energy+ output_energy)
-        return 0.5 * total_energy.mean()
-   
+        return self.energy_per_image().mean()
+
+    # Local weight and bias updates in all three layers
     def learn(self, learning_rate=0.01):
         self.conv1.update_weights(learning_rate)
         self.conv2.update_weights(learning_rate)
         self.output_layer.update_weights(learning_rate)
-
-
-if __name__ == "__main__":
-    images = torch.randn(4, 1, 28, 28)
-    labels = torch.tensor([0, 1, 2, 3])
-    model = CNNPCNetwork()
-    scores = model(images)
-    print("CNN PC output shape:", scores.shape)
-    model.initialize_states(images, labels)
-    print("Conv1 state:", model.conv1.state.shape)
-    print("Conv2 state:", model.conv2.state.shape)
-    print("Output state:", model.output_layer.state.shape)
-    print("Output states:")
-    print(model.output_layer.state)
-    initial_energy = model.energy().item()
-    old_conv1_state = model.conv1.state.clone()
-    old_conv2_state = model.conv2.state.clone()
-    model.infer()
-    final_energy = model.energy().item()
-    print("Initial energy:", initial_energy)
-    print("Final energy:", final_energy)
-    print("Energy decreased:", final_energy < initial_energy)
-    print(
-        "Conv1 changed after inference:",
-        not torch.equal(old_conv1_state, model.conv1.state)
-    )
-    print(
-        "Conv2 changed after inference:",
-        not torch.equal(old_conv2_state, model.conv2.state)
-    )
-    old_conv1_weights = model.conv1.conv.weight.clone()
-    old_conv2_weights = model.conv2.conv.weight.clone()
-    old_output_weights = model.output_layer.linear.weight.clone()
-    model.learn()
-    print(
-        "Conv1 weights changed:",
-        not torch.equal(
-            old_conv1_weights,
-            model.conv1.conv.weight
-        )
-    )
-    print(
-        "Conv2 weights changed:",
-        not torch.equal(
-            old_conv2_weights,
-            model.conv2.conv.weight
-        )
-    )
-    print(
-        "Output weights changed:",
-        not torch.equal(
-            old_output_weights,
-            model.output_layer.linear.weight
-        )
-    )
