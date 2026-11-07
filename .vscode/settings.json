@@ -2,8 +2,6 @@
     "python-envs.defaultEnvManager": "ms-python.python:venv",
     "python-envs.defaultPackageManager": "ms-python.python:pip",
     "python.analysis.extraPaths": [
-        "./src",
-        "./src/b24_reference",
-        "./src/b19_b25_reference"
+        "./src"
     ]
 }

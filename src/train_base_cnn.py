@@ -6,7 +6,7 @@ from pathlib import Path
 import torch
 from torch.utils.data import DataLoader
 
-from data import train_dataset
+from data_mnist import train_dataset
 from pc_cnn import CNNPCNetwork
 
 

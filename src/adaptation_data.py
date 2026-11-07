@@ -6,7 +6,7 @@ import torch
 import torch.nn.functional as F
 from torch.utils.data import DataLoader
 
-from data import train_loader
+from data_mnist import train_loader
 from pc_cnn import CNNPCNetwork
 
 
